@@ -7,7 +7,7 @@ import (
 )
 
 func main() {
-	b := broker.NewBroker(9092)
+	b := broker.NewBroker(9092, "./data")
 	if err := b.Start(); err != nil {
 		log.Fatal(err)
 	}

@@ -6,19 +6,43 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+
+	"github.com/build-your-own/kafka-broker/internal/api"
+	"github.com/build-your-own/kafka-broker/internal/metadata"
+	"github.com/build-your-own/kafka-broker/internal/protocol"
+	"github.com/build-your-own/kafka-broker/internal/storage"
+	"github.com/build-your-own/kafka-broker/internal/types"
 )
 
 type Broker struct {
-	port     int
-	listener net.Listener
-	shutdown chan struct{}
+	port           int
+	listener       net.Listener
+	shutdown       chan struct{}
+	wg             sync.WaitGroup
+	apiVersions    *api.ApiVersionsHandler
+	metadata       *metadata.MetadataManager
+	storage        *storage.StorageEngine
+	describeTopic  *api.DescribeTopicPartitionsHandler
+	fetch          *api.FetchHandler
+	produce        *api.ProduceHandler
 }
 
-func NewBroker(port int) *Broker {
+func NewBroker(port int, dataDir string) *Broker {
+	nodeID := int32(1)
+	mm := metadata.NewMetadataManager(nodeID)
+	se := storage.NewStorageEngine(dataDir)
+
 	return &Broker{
-		port:     port,
-		shutdown: make(chan struct{}),
+		port:          port,
+		shutdown:      make(chan struct{}),
+		apiVersions:   api.NewApiVersionsHandler(),
+		metadata:      mm,
+		storage:       se,
+		describeTopic: api.NewDescribeTopicPartitionsHandler(mm, se),
+		fetch:         api.NewFetchHandler(se, mm),
+		produce:       api.NewProduceHandler(se, mm),
 	}
 }
 
@@ -31,6 +55,7 @@ func (b *Broker) Start() error {
 
 	log.Printf("broker listening on :%d", b.port)
 
+	b.wg.Add(1)
 	go b.acceptLoop()
 
 	sigCh := make(chan os.Signal, 1)
@@ -47,6 +72,7 @@ func (b *Broker) Start() error {
 }
 
 func (b *Broker) acceptLoop() {
+	defer b.wg.Done()
 	for {
 		conn, err := b.listener.Accept()
 		if err != nil {
@@ -60,7 +86,11 @@ func (b *Broker) acceptLoop() {
 		}
 
 		log.Printf("client connected: %s", conn.RemoteAddr())
-		go b.handleConnection(conn)
+		b.wg.Add(1)
+		go func() {
+			defer b.wg.Done()
+			b.handleConnection(conn)
+		}()
 	}
 }
 
@@ -70,19 +100,63 @@ func (b *Broker) handleConnection(conn net.Conn) {
 		log.Printf("client disconnected: %s", conn.RemoteAddr())
 	}()
 
-	buf := make([]byte, 4096)
 	for {
-		_, err := conn.Read(buf)
+		frame, err := protocol.ReadFrame(conn)
 		if err != nil {
+			return
+		}
+
+		reader := protocol.NewReader(frame)
+		header, err := protocol.ParseRequestHeader(reader)
+		if err != nil {
+			log.Printf("failed to parse request header: %v", err)
+			return
+		}
+
+		log.Printf("request: api=%d version=%d correlation=%d client=%s",
+			header.APIKey, header.APIVersion, header.CorrelationID, header.ClientID)
+
+		response := b.dispatch(header, reader)
+		if response == nil {
+			log.Printf("no response for api=%d", header.APIKey)
+			continue
+		}
+
+		if _, err := conn.Write(response); err != nil {
+			log.Printf("write error: %v", err)
 			return
 		}
 	}
 }
 
+func (b *Broker) dispatch(header *types.RequestHeader, reader *protocol.Reader) []byte {
+	switch header.APIKey {
+	case types.APIKeyApiVersions:
+		return b.apiVersions.Handle(reader, header)
+	case types.APIKeyDescribeTopicPartitions:
+		return b.describeTopic.Handle(reader, header)
+	case types.APIKeyFetch:
+		return b.fetch.Handle(reader, header)
+	case types.APIKeyProduce:
+		return b.produce.Handle(reader, header)
+	default:
+		log.Printf("unsupported API key: %d", header.APIKey)
+		return b.sendUnsupportedAPI(header)
+	}
+}
+
+func (b *Broker) sendUnsupportedAPI(header *types.RequestHeader) []byte {
+	w := protocol.NewWriter()
+	w.WriteInt32(header.CorrelationID)
+	w.WriteInt16(int16(types.ErrUnsupportedVersion))
+	return w.PrependLength()
+}
+
 func (b *Broker) Close() error {
 	close(b.shutdown)
 	if b.listener != nil {
-		return b.listener.Close()
+		b.listener.Close()
 	}
+	b.wg.Wait()
 	return nil
 }
