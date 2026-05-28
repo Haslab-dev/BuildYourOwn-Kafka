@@ -41,7 +41,7 @@ func NewBroker(port int, dataDir string) *Broker {
 	mm := metadata.NewMetadataManager(nodeID)
 	se := storage.NewStorageEngine(dataDir)
 
-	return &Broker{
+	b := &Broker{
 		port:          port,
 		shutdown:      make(chan struct{}),
 		apiVersions:   api.NewApiVersionsHandler(),
@@ -51,6 +51,10 @@ func NewBroker(port int, dataDir string) *Broker {
 		fetch:         api.NewFetchHandler(se, mm),
 		produce:       api.NewProduceHandler(se, mm),
 	}
+
+	mm.CreateTopic("test-topic", 1)
+	mm.CreateTopic("multi-partition-topic", 3)
+	return b
 }
 
 func (b *Broker) Start() error {
