@@ -3,6 +3,7 @@ package storage
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -71,65 +72,48 @@ func (s *StorageEngine) GetOrCreateLog(topic string, partition int32) (*Partitio
 func (p *PartitionLog) openSegment() (*LogSegment, error) {
 	filePath := filepath.Join(p.baseDir, fmt.Sprintf("%d.log", p.partition))
 
-	var baseOff int64
-	if info, err := os.Stat(filePath); err == nil && info.Size() > 0 {
-		baseOff = p.recoverBaseOffset(filePath)
-	}
-
 	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_RDWR, 0644)
 	if err != nil {
 		return nil, err
 	}
 
-	seg := &LogSegment{
-		file:      f,
-		filePath:  filePath,
-		baseOffset: baseOff,
-		nextOffset: baseOff,
+	nextOffset := int64(0)
+	if info, statErr := os.Stat(filePath); statErr == nil && info.Size() > 0 {
+		nextOffset = p.recoverNextOffset(f)
 	}
 
-	if baseOff > 0 {
-		seg.nextOffset = p.recoverNextOffset(f, baseOff)
+	seg := &LogSegment{
+		file:       f,
+		filePath:   filePath,
+		baseOffset: 0,
+		nextOffset: nextOffset,
 	}
 
 	return seg, nil
 }
 
-func (p *PartitionLog) recoverBaseOffset(filePath string) int64 {
-	f, err := os.Open(filePath)
-	if err != nil {
+func (p *PartitionLog) recoverNextOffset(f *os.File) int64 {
+	if _, err := f.Seek(0, 0); err != nil {
 		return 0
 	}
-	defer f.Close()
-
-	var buf [8]byte
-	n, err := f.Read(buf[:])
-	if n < 8 || err != nil {
-		return 0
-	}
-	return int64(binary.BigEndian.Uint64(buf[:]))
-}
-
-func (p *PartitionLog) recoverNextOffset(f *os.File, baseOff int64) int64 {
-	offset := baseOff
+	count := int64(0)
 	for {
 		var sizeBuf [4]byte
-		_, err := f.Read(sizeBuf[:])
+		_, err := io.ReadFull(f, sizeBuf[:])
 		if err != nil {
 			break
 		}
 		recordSize := int32(binary.BigEndian.Uint32(sizeBuf[:]))
-		if recordSize <= 0 {
+		if recordSize <= 0 || recordSize > 1073741824 {
 			break
 		}
-		buf := make([]byte, recordSize)
-		_, err = f.Read(buf)
-		if err != nil {
+		seeked, err := f.Seek(int64(recordSize), 1)
+		if err != nil || seeked > 1073741824 {
 			break
 		}
-		offset++
+		count++
 	}
-	return offset
+	return count
 }
 
 func (p *PartitionLog) Append(record *types.Record) (int64, error) {

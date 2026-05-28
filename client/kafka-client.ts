@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer'
+
 export class KafkaBinaryWriter {
   private buf: Buffer[] = [];
   private totalLen = 0;
