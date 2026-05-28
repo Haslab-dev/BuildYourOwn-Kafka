@@ -23,13 +23,12 @@ func NewApiVersionsHandler() *ApiVersionsHandler {
 }
 
 func (h *ApiVersionsHandler) Handle(r *protocol.Reader, header *types.RequestHeader) []byte {
-	version := header.APIVersion
-
-	if version >= 3 {
+	switch {
+	case header.APIVersion >= 3:
 		return h.handleV3(header)
+	default:
+		return h.handleLegacy(header)
 	}
-
-	return h.handleLegacy(header)
 }
 
 func (h *ApiVersionsHandler) handleV3(header *types.RequestHeader) []byte {
