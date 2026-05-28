@@ -20,7 +20,7 @@ func (w *Writer) Len() int {
 	return len(w.buf)
 }
 
-func (w *Writer) WriteBytes(b []byte) {
+func (w *Writer) AppendRaw(b []byte) {
 	w.buf = append(w.buf, b...)
 }
 
