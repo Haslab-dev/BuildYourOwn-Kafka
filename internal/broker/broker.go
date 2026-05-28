@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/build-your-own/kafka-broker/internal/api"
@@ -16,17 +17,23 @@ import (
 	"github.com/build-your-own/kafka-broker/internal/types"
 )
 
+type pendingResponse struct {
+	correlationID int32
+	data          []byte
+}
+
 type Broker struct {
-	port           int
-	listener       net.Listener
-	shutdown       chan struct{}
-	wg             sync.WaitGroup
-	apiVersions    *api.ApiVersionsHandler
-	metadata       *metadata.MetadataManager
-	storage        *storage.StorageEngine
-	describeTopic  *api.DescribeTopicPartitionsHandler
-	fetch          *api.FetchHandler
-	produce        *api.ProduceHandler
+	port          int
+	listener      net.Listener
+	shutdown      chan struct{}
+	wg            sync.WaitGroup
+	connCount     atomic.Int64
+	apiVersions   *api.ApiVersionsHandler
+	metadata      *metadata.MetadataManager
+	storage       *storage.StorageEngine
+	describeTopic *api.DescribeTopicPartitionsHandler
+	fetch         *api.FetchHandler
+	produce       *api.ProduceHandler
 }
 
 func NewBroker(port int, dataDir string) *Broker {
@@ -85,10 +92,12 @@ func (b *Broker) acceptLoop() {
 			}
 		}
 
-		log.Printf("client connected: %s", conn.RemoteAddr())
+		b.connCount.Add(1)
+		log.Printf("client connected: %s (active: %d)", conn.RemoteAddr(), b.connCount.Load())
 		b.wg.Add(1)
 		go func() {
 			defer b.wg.Done()
+			defer b.connCount.Add(-1)
 			b.handleConnection(conn)
 		}()
 	}
@@ -97,8 +106,11 @@ func (b *Broker) acceptLoop() {
 func (b *Broker) handleConnection(conn net.Conn) {
 	defer func() {
 		conn.Close()
-		log.Printf("client disconnected: %s", conn.RemoteAddr())
+		log.Printf("client disconnected: %s (active: %d)", conn.RemoteAddr(), b.connCount.Load())
 	}()
+
+	writeMu := sync.Mutex{}
+	sem := make(chan struct{}, 8)
 
 	for {
 		frame, err := protocol.ReadFrame(conn)
@@ -116,16 +128,19 @@ func (b *Broker) handleConnection(conn net.Conn) {
 		log.Printf("request: api=%d version=%d correlation=%d client=%s",
 			header.APIKey, header.APIVersion, header.CorrelationID, header.ClientID)
 
-		response := b.dispatch(header, reader)
-		if response == nil {
-			log.Printf("no response for api=%d", header.APIKey)
-			continue
-		}
-
-		if _, err := conn.Write(response); err != nil {
-			log.Printf("write error: %v", err)
-			return
-		}
+		sem <- struct{}{}
+		go func(hdr *types.RequestHeader, rd *protocol.Reader) {
+			defer func() { <-sem }()
+			response := b.dispatch(hdr, rd)
+			if response == nil {
+				return
+			}
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			if _, err := conn.Write(response); err != nil {
+				log.Printf("write error: %v", err)
+			}
+		}(header, reader)
 	}
 }
 
