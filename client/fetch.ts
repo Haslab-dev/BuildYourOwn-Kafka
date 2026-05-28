@@ -44,38 +44,9 @@ async function fetch() {
       console.log(`  partition ${pid}: error=${errCode}, batchLen=${batchData?.length ?? 0}`);
 
       if (batchData && batchData.length > 0) {
-        const br = new KafkaBinaryReader(batchData);
-        const baseOffset = br.readInt64();
-        br.readInt32();
-        br.readInt8();
-        br.readInt32();
-        br.readInt16();
-        const lastOffsetDelta = br.readInt32();
-        const baseTimestamp = br.readInt64();
-        br.readInt64();
-        br.readInt64();
-        br.readInt16();
-        br.readInt32();
-        const numRecords = br.readInt32();
-
-        console.log(`    baseOffset=${baseOffset}, records=${numRecords}, lastDelta=${lastOffsetDelta}`);
-
-        for (let k = 0; k < numRecords; k++) {
-          const recLen = br.readUvarint();
-          br.readInt8();
-          const ts = br.readInt64();
-          const offsetDelta = br.readInt32();
-
-          const keyLen = br.readUvarint() - 1;
-          let key = "";
-          if (keyLen > 0) key = br.readBytes(keyLen).toString();
-
-          const valLen = br.readUvarint() - 1;
-          let value = "";
-          if (valLen > 0) value = br.readBytes(valLen).toString();
-
-          console.log(`    [${baseOffset + BigInt(offsetDelta)}] key="${key}" value="${value}" ts=${ts}`);
-          br.readUvarint();
+        const parsed = parseRecordBatch(batchData);
+        for (const rec of parsed) {
+          console.log(`    [${rec.offset}] key="${rec.key}" value="${rec.value}"`);
         }
       }
       r.readUvarint();
@@ -86,6 +57,77 @@ async function fetch() {
 
   socket.destroy();
   console.log("  Done\n");
+}
+
+interface ParsedRecord {
+  offset: bigint;
+  key: string;
+  value: string;
+}
+
+function readZigzag(reader: KafkaBinaryReader): number {
+  const raw = reader.readUvarint();
+  return (raw >>> 1) ^ -(raw & 1);
+}
+
+function readZigzagBig(reader: KafkaBinaryReader): bigint {
+  const raw = reader.readUvarint();
+  return BigInt((raw >>> 1) ^ -(raw & 1));
+}
+
+function parseRecordBatch(data: Buffer): ParsedRecord[] {
+  const br = new KafkaBinaryReader(data);
+  const baseOffset = br.readInt64();
+  br.readInt32();
+  br.readInt8();
+  br.readInt32();
+  br.readInt16();
+  const lastOffsetDelta = br.readInt32();
+  const baseTimestamp = br.readInt64();
+  br.readInt64();
+  br.readInt64();
+  br.readInt16();
+  br.readInt32();
+  const numRecords = br.readInt32();
+
+  const records: ParsedRecord[] = [];
+  for (let i = 0; i < numRecords; i++) {
+    const innerLenRaw = br.readUvarint();
+    const innerLen = (innerLenRaw >>> 1) ^ -(innerLenRaw & 1);
+    if (innerLen <= 0 || br.remaining() < innerLen) break;
+
+    br.readInt8();
+    const tsDelta = readZigzagBig(br);
+    const offsetDelta = readZigzag(br);
+
+    const keyLenSigned = readZigzag(br);
+    let key = "";
+    if (keyLenSigned >= 0) {
+      key = br.readRaw(keyLenSigned).toString("utf-8");
+    }
+
+    const valLenSigned = readZigzag(br);
+    let value = "";
+    if (valLenSigned >= 0) {
+      value = br.readRaw(valLenSigned).toString("utf-8");
+    }
+
+    const numHeaders = readZigzag(br);
+    for (let h = 0; h < numHeaders; h++) {
+      const hkLen = readZigzag(br);
+      if (hkLen >= 0) br.readRaw(hkLen);
+      const hvLen = readZigzag(br);
+      if (hvLen >= 0) br.readRaw(hvLen);
+    }
+
+    records.push({
+      offset: baseOffset + BigInt(offsetDelta),
+      key,
+      value,
+    });
+  }
+
+  return records;
 }
 
 fetch().catch(console.error);

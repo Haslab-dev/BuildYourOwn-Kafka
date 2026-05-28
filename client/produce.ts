@@ -28,20 +28,17 @@ async function produce() {
 
     const r = new KafkaBinaryReader(resp);
     const correlationID = r.readInt32();
-    const numTopics = r.readInt32();
-    console.log(`  correlationID: ${correlationID}, topics: ${numTopics}`);
+    console.log(`  correlationID: ${correlationID}`);
 
+    const numTopics = r.readUvarint() - 1;
     for (let i = 0; i < numTopics; i++) {
-      const topicLen = r.readInt16();
       const topic = r.readCompactString();
       const numParts = r.readUvarint() - 1;
-      console.log(`  topic: ${topic}, partitions: ${numParts}`);
-
       for (let j = 0; j < numParts; j++) {
         const pid = r.readInt32();
         const errCode = r.readInt16();
         const baseOffset = r.readInt64();
-        console.log(`    partition ${pid}: offset=${baseOffset}, error=${errCode}`);
+        console.log(`    topic=${topic} partition=${pid}: offset=${baseOffset}, error=${errCode}`);
         r.readInt32();
         r.readInt64();
         r.readInt64();

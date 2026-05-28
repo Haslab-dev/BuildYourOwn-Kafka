@@ -1,9 +1,6 @@
 package api
 
 import (
-	"encoding/binary"
-	"log"
-
 	"github.com/build-your-own/kafka-broker/internal/metadata"
 	"github.com/build-your-own/kafka-broker/internal/protocol"
 	"github.com/build-your-own/kafka-broker/internal/storage"
@@ -31,14 +28,15 @@ func NewFetchHandler(se *storage.StorageEngine, mm *metadata.MetadataManager) *F
 }
 
 func (h *FetchHandler) Handle(r *protocol.Reader, header *types.RequestHeader) []byte {
-	if header.APIVersion >= 12 {
-		return h.handleV12(r, header)
-	}
-	return h.handleLegacy(r, header)
+	return h.handleV12(r, header)
 }
 
 func (h *FetchHandler) handleV12(r *protocol.Reader, header *types.RequestHeader) []byte {
 	_, _ = r.ReadInt32()
+	_, _ = r.ReadInt32()
+	_, _ = r.ReadInt32()
+	_, _ = r.ReadInt32()
+	_, _ = r.ReadInt8()
 	_, _ = r.ReadInt32()
 	_, _ = r.ReadInt32()
 
@@ -49,8 +47,10 @@ func (h *FetchHandler) handleV12(r *protocol.Reader, header *types.RequestHeader
 		ft := fetchTopicReq{name: topicName}
 		_, _ = r.ReadCompactArray(func() error {
 			pid, _ := r.ReadInt32()
+			_, _ = r.ReadInt32()
 			offset, _ := r.ReadInt64()
 			_, _ = r.ReadInt32()
+			_, _ = r.ReadInt64()
 			maxBytes, _ := r.ReadInt32()
 			ft.partitions = append(ft.partitions, fetchPartitionReq{
 				partitionID: pid,
@@ -63,6 +63,8 @@ func (h *FetchHandler) handleV12(r *protocol.Reader, header *types.RequestHeader
 		topics = append(topics, ft)
 		return nil
 	})
+	_, _ = r.ReadCompactArray(func() error { return nil })
+	_, _ = r.ReadCompactString()
 	_, _ = r.ReadUvarint()
 
 	w := protocol.NewWriter()
@@ -78,56 +80,14 @@ func (h *FetchHandler) handleV12(r *protocol.Reader, header *types.RequestHeader
 
 	w.WriteCompactArrayLen(len(topics))
 	for _, topic := range topics {
-		h.encodeTopicV12(w, topic, header)
+		h.encodeTopicV12(w, topic)
 	}
 
 	w.WriteTaggedFields()
 	return w.PrependLength()
 }
 
-func (h *FetchHandler) handleLegacy(r *protocol.Reader, header *types.RequestHeader) []byte {
-	_, _ = r.ReadInt32()
-	_, _ = r.ReadInt32()
-	_, _ = r.ReadInt32()
-
-	var topics []fetchTopicReq
-
-	_, _ = r.ReadArray(func() error {
-		topicName, _ := r.ReadString()
-		ft := fetchTopicReq{name: topicName}
-		_, _ = r.ReadArray(func() error {
-			pid, _ := r.ReadInt32()
-			offset, _ := r.ReadInt64()
-			maxBytes, _ := r.ReadInt32()
-			ft.partitions = append(ft.partitions, fetchPartitionReq{
-				partitionID: pid,
-				fetchOffset: offset,
-				maxBytes:    maxBytes,
-			})
-			return nil
-		})
-		topics = append(topics, ft)
-		return nil
-	})
-
-	w := protocol.NewWriter()
-	w.WriteInt32(header.CorrelationID)
-	w.WriteInt16(int16(types.ErrNone))
-
-	if len(topics) == 0 {
-		w.WriteArrayLen(0)
-		return w.PrependLength()
-	}
-
-	w.WriteArrayLen(int32(len(topics)))
-	for _, topic := range topics {
-		h.encodeTopicLegacy(w, topic)
-	}
-
-	return w.PrependLength()
-}
-
-func (h *FetchHandler) encodeTopicV12(w *protocol.Writer, topic fetchTopicReq, header *types.RequestHeader) {
+func (h *FetchHandler) encodeTopicV12(w *protocol.Writer, topic fetchTopicReq) {
 	w.WriteCompactString(topic.name)
 
 	if !h.metadata.TopicExists(topic.name) || topic.name == "" {
@@ -167,51 +127,19 @@ func (h *FetchHandler) encodeTopicV12(w *protocol.Writer, topic fetchTopicReq, h
 	w.WriteTaggedFields()
 }
 
-func (h *FetchHandler) encodeTopicLegacy(w *protocol.Writer, topic fetchTopicReq) {
-	w.WriteString(topic.name)
-
-	if !h.metadata.TopicExists(topic.name) || topic.name == "" {
-		w.WriteArrayLen(int32(len(topic.partitions)))
-		for _, p := range topic.partitions {
-			w.WriteInt32(p.partitionID)
-			w.WriteInt16(int16(types.ErrUnknownTopicOrPartition))
-			w.WriteInt64(0)
-			w.WriteInt32(0)
-		}
-		return
-	}
-
-	w.WriteArrayLen(int32(len(topic.partitions)))
-	for _, p := range topic.partitions {
-		records := h.fetchRecords(topic.name, p.partitionID, p.fetchOffset, p.maxBytes)
-		w.WriteInt32(p.partitionID)
-		w.WriteInt16(int16(types.ErrNone))
-		w.WriteInt64(p.fetchOffset)
-
-		if len(records) > 0 {
-			w.WriteBytes(h.encodeRecordBatch(records))
-		} else {
-			w.WriteInt32(0)
-		}
-	}
-}
-
 func (h *FetchHandler) fetchRecords(topicName string, partitionID int32, offset int64, maxBytes int32) []types.Record {
 	partition, kerr := h.metadata.GetPartition(topicName, partitionID)
 	if kerr != types.ErrNone {
-		log.Printf("fetch: unknown partition %s/%d", topicName, partitionID)
 		return nil
 	}
 
 	logEntry, err := h.storage.GetOrCreateLog(topicName, partition.PartitionID)
 	if err != nil {
-		log.Printf("fetch: failed to get log for %s/%d: %v", topicName, partitionID, err)
 		return nil
 	}
 
 	records, err := logEntry.Read(offset, maxBytes)
 	if err != nil {
-		log.Printf("fetch: read error for %s/%d: %v", topicName, partitionID, err)
 		return nil
 	}
 
@@ -227,15 +155,13 @@ func (h *FetchHandler) encodeRecordBatch(records []types.Record) []byte {
 
 	var recordData []byte
 	for i, rec := range records {
-		recordData = append(recordData, encodeSingleRecord(rec, int32(i))...)
+		recordData = append(recordData, encodeSingleRecord(rec, int32(i), baseTimestamp)...)
 	}
 
 	w.WriteInt64(baseOffset)
 	w.WriteInt32(0)
 	w.WriteInt8(2)
-	bw := protocol.NewWriter()
-	bw.WriteUint32(0)
-	w.AppendRaw(bw.Bytes())
+	w.WriteUint32(0)
 	w.WriteInt16(0)
 	w.WriteInt32(lastOffsetDelta)
 	w.WriteInt64(baseTimestamp)
@@ -249,45 +175,42 @@ func (h *FetchHandler) encodeRecordBatch(records []types.Record) []byte {
 	return w.Bytes()
 }
 
-func encodeSingleRecord(r types.Record, offsetDelta int32) []byte {
+func encodeSingleRecord(r types.Record, offsetDelta int32, baseTimestamp int64) []byte {
 	w := protocol.NewWriter()
 	w.WriteInt8(0)
-	w.WriteInt64(r.Timestamp)
-	w.WriteInt32(offsetDelta)
 
-	keyLen := len(r.Key)
-	if keyLen == 0 {
-		w.WriteInt8(-1)
+	tsDelta := r.Timestamp - baseTimestamp
+	writeVarint(w, tsDelta)
+	writeVarint(w, int64(offsetDelta))
+
+	if len(r.Key) == 0 {
+		writeVarint(w, -1)
 	} else {
-		varintEncode(w, uint64(keyLen))
+		writeVarint(w, int64(len(r.Key)))
 		w.AppendRaw(r.Key)
 	}
 
-	valLen := len(r.Value)
-	if valLen == 0 {
-		w.WriteInt8(-1)
+	if len(r.Value) == 0 {
+		writeVarint(w, -1)
 	} else {
-		varintEncode(w, uint64(valLen))
+		writeVarint(w, int64(len(r.Value)))
 		w.AppendRaw(r.Value)
 	}
 
-	varintEncode(w, 0)
+	writeVarint(w, 0)
 
 	inner := w.Bytes()
 	outer := protocol.NewWriter()
-	varintEncode(outer, uint64(len(inner)))
+	writeVarint(outer, int64(len(inner)))
 	outer.AppendRaw(inner)
 	return outer.Bytes()
 }
 
-func varintEncode(w *protocol.Writer, v uint64) {
-	for v >= 0x80 {
-		w.WriteInt8(int8(v | 0x80))
-		v >>= 7
+func writeVarint(w *protocol.Writer, v int64) {
+	uv := uint64((v << 1) ^ (v >> 63))
+	for uv >= 0x80 {
+		w.WriteInt8(int8(uv | 0x80))
+		uv >>= 7
 	}
-	w.WriteInt8(int8(v))
-}
-
-func putUint32(b []byte, v uint32) {
-	binary.BigEndian.PutUint32(b, v)
+	w.WriteInt8(int8(uv))
 }

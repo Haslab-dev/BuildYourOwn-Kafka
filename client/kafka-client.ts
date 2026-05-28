@@ -50,6 +50,11 @@ export class KafkaBinaryWriter {
     this.totalLen += data.length;
   }
 
+  appendRaw(data: Buffer) {
+    this.buf.push(data);
+    this.totalLen += data.length;
+  }
+
   writeCompactBytes(data: Buffer) {
     this.writeUvarint(data.length + 1);
     this.buf.push(data);
@@ -144,6 +149,13 @@ export class KafkaBinaryReader {
     return Buffer.from(b);
   }
 
+  readRaw(n: number): Buffer {
+    if (n <= 0) return Buffer.alloc(0);
+    const b = this.buf.subarray(this.offset, this.offset + n);
+    this.offset += n;
+    return Buffer.from(b);
+  }
+
   readCompactBytes(): Buffer {
     const len = this.readUvarint();
     if (len === 0) return Buffer.alloc(0);
@@ -157,6 +169,9 @@ export class KafkaBinaryReader {
     let result = 0;
     let shift = 0;
     for (let i = 0; i < 5; i++) {
+      if (this.offset >= this.buf.length) {
+        return 0;
+      }
       const b = this.buf.readUInt8(this.offset);
       this.offset += 1;
       result |= (b & 0x7f) << shift;
@@ -281,30 +296,25 @@ function buildRecordBatch(
 
   const recordW = new KafkaBinaryWriter();
   recordW.writeInt8(0);
-  recordW.writeInt64(now);
-  recordW.writeInt32(0);
+  writeZigzagVarint(recordW, 0);
+  writeZigzagVarint(recordW, 0);
 
   if (key.length === 0) {
-    recordW.writeInt8(-1);
+    recordW.writeUvarint(0);
   } else {
-    writeVarint(recordW, key.length);
-    recordW.writeBytes(key);
+    recordW.writeUvarint(key.length);
+    recordW.appendRaw(key);
   }
 
   if (value.length === 0) {
-    recordW.writeInt8(-1);
+    recordW.writeUvarint(0);
   } else {
-    writeVarint(recordW, value.length);
-    recordW.writeBytes(value);
+    recordW.writeUvarint(value.length);
+    recordW.appendRaw(value);
   }
   recordW.writeUvarint(0);
 
   const recordData = recordW.toBuffer();
-
-  const innerW = new KafkaBinaryWriter();
-  writeVarint(innerW, recordData.length);
-  innerW.writeBytes(recordData);
-  const innerRecord = innerW.toBuffer();
 
   w.writeInt64(0n);
   w.writeInt32(0);
@@ -320,10 +330,18 @@ function buildRecordBatch(
   w.writeInt32(1);
 
   const batchData = w.toBuffer();
-  return Buffer.concat([batchData, innerRecord]);
+
+  const lenW = new KafkaBinaryWriter();
+  lenW.writeUvarint(recordData.length);
+  return Buffer.concat([batchData, lenW.toBuffer(), recordData]);
 }
 
 function writeVarint(w: KafkaBinaryWriter, v: number) {
+  const zigzag = (v << 1) ^ (v >> 31);
+  w.writeUvarint(zigzag);
+}
+
+function writeZigzagVarint(w: KafkaBinaryWriter, v: number) {
   const zigzag = (v << 1) ^ (v >> 31);
   w.writeUvarint(zigzag);
 }
@@ -347,16 +365,23 @@ export function buildFetchRequest(
   w.writeInt32(500);
   w.writeInt32(1);
   w.writeInt32(maxBytes);
+  w.writeInt8(0);
+  w.writeInt32(0);
+  w.writeInt32(0);
 
   w.writeUvarint(2);
   w.writeCompactString(topic);
   w.writeUvarint(2);
   w.writeInt32(partition);
+  w.writeInt32(0);
   w.writeInt64(offset);
   w.writeInt32(0);
+  w.writeInt64(0n);
   w.writeInt32(maxBytes);
   w.writeTaggedFields();
   w.writeTaggedFields();
+  w.writeUvarint(1);
+  w.writeCompactString("");
   w.writeTaggedFields();
 
   return w.toBuffer();

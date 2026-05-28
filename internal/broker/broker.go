@@ -57,6 +57,20 @@ func NewBroker(port int, dataDir string) *Broker {
 	return b
 }
 
+func isCompactHeader(frame []byte) bool {
+	if len(frame) < 8 {
+		return false
+	}
+	apiKey := int16(frame[0])<<8 | int16(frame[1])
+	apiVersion := int16(frame[2])<<8 | int16(frame[3])
+
+	if apiKey == int16(types.APIKeyApiVersions) && apiVersion < 3 {
+		return false
+	}
+
+	return true
+}
+
 func (b *Broker) Start() error {
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", b.port))
 	if err != nil {
@@ -117,15 +131,24 @@ func (b *Broker) handleConnection(conn net.Conn) {
 	sem := make(chan struct{}, 8)
 
 	for {
-		frame, err := protocol.ReadFrame(conn)
-		if err != nil {
+		frame, frameErr := protocol.ReadFrame(conn)
+		if frameErr != nil {
 			return
 		}
 
 		reader := protocol.NewReader(frame)
-		header, err := protocol.ParseRequestHeader(reader)
-		if err != nil {
-			log.Printf("failed to parse request header: %v", err)
+
+		var header *types.RequestHeader
+		var headerErr error
+
+		if isCompactHeader(frame) {
+			header, headerErr = protocol.ParseRequestHeaderCompact(reader)
+		} else {
+			header, headerErr = protocol.ParseRequestHeader(reader)
+		}
+
+		if headerErr != nil {
+			log.Printf("failed to parse request header: %v", headerErr)
 			return
 		}
 

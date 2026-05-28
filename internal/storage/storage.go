@@ -222,11 +222,11 @@ func encodeRecord(r *types.Record) []byte {
 	w.WriteInt64(r.Timestamp)
 	w.WriteInt32(int32(len(r.Key)))
 	if len(r.Key) > 0 {
-		w.WriteBytes(r.Key)
+		w.WriteRaw(r.Key)
 	}
 	w.WriteInt32(int32(len(r.Value)))
 	if len(r.Value) > 0 {
-		w.WriteBytes(r.Value)
+		w.WriteRaw(r.Value)
 	}
 	return w.Bytes()
 }
@@ -274,6 +274,10 @@ func (w *RecordWriter) WriteInt32(v int32) {
 }
 
 func (w *RecordWriter) WriteBytes(b []byte) {
+	w.buf = append(w.buf, b...)
+}
+
+func (w *RecordWriter) WriteRaw(b []byte) {
 	w.buf = append(w.buf, b...)
 }
 

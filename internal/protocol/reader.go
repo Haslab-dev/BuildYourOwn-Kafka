@@ -115,6 +115,21 @@ func (r *Reader) ReadCompactBytes() ([]byte, error) {
 	return r.ReadBytes(int(length - 1))
 }
 
+func (r *Reader) ReadCompactNullableString() (string, error) {
+	length, err := r.ReadUvarint()
+	if err != nil {
+		return "", err
+	}
+	if length == 0 {
+		return "", nil
+	}
+	b, err := r.ReadBytes(int(length - 1))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 func (r *Reader) ReadBool() (bool, error) {
 	b, err := r.ReadInt8()
 	if err != nil {

@@ -66,7 +66,7 @@ func (h *ProduceHandler) handleV3(r *protocol.Reader, header *types.RequestHeade
 
 	results := h.processTopics(topics, acks)
 
-	w.WriteArrayLen(int32(len(results)))
+	w.WriteCompactArrayLen(len(results))
 	for _, topicRes := range results {
 		w.WriteCompactString(topicRes.name)
 		w.WriteCompactArrayLen(len(topicRes.partitions))
@@ -234,16 +234,24 @@ func (h *ProduceHandler) parseRecordBatch(data []byte) []types.Record {
 	}
 	_ = magic
 
-	_, _ = reader.ReadInt32()
-	_, _ = reader.ReadInt16()
+	crc, _ := reader.ReadInt32()
+	attrs, _ := reader.ReadInt16()
 	lastOffsetDelta, _ := reader.ReadInt32()
 	baseTimestamp, _ := reader.ReadInt64()
-	_, _ = reader.ReadInt64()
-	_, _ = reader.ReadInt64()
-	_, _ = reader.ReadInt16()
-	_, _ = reader.ReadInt32()
+	maxTimestamp, _ := reader.ReadInt64()
+	producerID, _ := reader.ReadInt64()
+	producerEpoch, _ := reader.ReadInt16()
+	baseSequence, _ := reader.ReadInt32()
 
 	numRecords, _ := reader.ReadInt32()
+
+	_ = crc
+	_ = attrs
+	_ = lastOffsetDelta
+	_ = maxTimestamp
+	_ = producerID
+	_ = producerEpoch
+	_ = baseSequence
 
 	records := make([]types.Record, 0, numRecords)
 	for i := int32(0); i < numRecords; i++ {
@@ -257,7 +265,6 @@ func (h *ProduceHandler) parseRecordBatch(data []byte) []types.Record {
 		}
 	}
 
-	_ = lastOffsetDelta
 	return records
 }
 
@@ -277,28 +284,28 @@ func (h *ProduceHandler) parseRecord(r *protocol.Reader) *types.Record {
 	offsetDelta, _ := readerReadVarint(r)
 	_ = offsetDelta
 
-	keyLen, _ := readerReadVarint(r)
+	keyLen, _ := r.ReadUvarint()
 	var key []byte
 	if keyLen > 0 && r.Remaining() >= int(keyLen) {
 		key, _ = r.ReadBytes(int(keyLen))
 	}
 
-	valLen, _ := readerReadVarint(r)
+	valLen, _ := r.ReadUvarint()
 	var val []byte
 	if valLen > 0 && r.Remaining() >= int(valLen) {
 		val, _ = r.ReadBytes(int(valLen))
 	}
 
-	numHeaders, _ := readerReadVarint(r)
+	numHeaders, _ := r.ReadUvarint()
 	headers := make([]types.RecordHeader, 0, numHeaders)
-	for i := int64(0); i < numHeaders; i++ {
-		hKeyLen, _ := readerReadVarint(r)
+	for i := uint32(0); i < numHeaders; i++ {
+		hKeyLen, _ := r.ReadUvarint()
 		var hKey string
 		if hKeyLen > 0 && r.Remaining() >= int(hKeyLen) {
 			hb, _ := r.ReadBytes(int(hKeyLen))
 			hKey = string(hb)
 		}
-		hValLen, _ := readerReadVarint(r)
+		hValLen, _ := r.ReadUvarint()
 		var hVal []byte
 		if hValLen > 0 && r.Remaining() >= int(hValLen) {
 			hVal, _ = r.ReadBytes(int(hValLen))

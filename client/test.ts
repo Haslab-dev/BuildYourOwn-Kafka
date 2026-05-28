@@ -2,6 +2,7 @@ import {
   connect,
   sendKafkaRequest,
   buildApiVersionsRequest,
+  buildDescribeTopicPartitionsRequest,
   KafkaBinaryReader,
 } from "./kafka-client";
 
