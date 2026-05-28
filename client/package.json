@@ -6,5 +6,8 @@
     "test:produce": "bun run produce.ts",
     "test:fetch": "bun run fetch.ts",
     "test:all": "bun run test.ts && bun run produce.ts && bun run fetch.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.1"
   }
 }
