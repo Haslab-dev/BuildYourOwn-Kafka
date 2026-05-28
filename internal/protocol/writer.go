@@ -40,6 +40,12 @@ func (w *Writer) WriteInt32(v int32) {
 	w.buf = append(w.buf, b...)
 }
 
+func (w *Writer) WriteUint32(v uint32) {
+	b := make([]byte, 4)
+	binary.BigEndian.PutUint32(b, v)
+	w.buf = append(w.buf, b...)
+}
+
 func (w *Writer) WriteInt64(v int64) {
 	b := make([]byte, 8)
 	binary.BigEndian.PutUint64(b, uint64(v))
